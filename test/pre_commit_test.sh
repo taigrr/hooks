@@ -42,21 +42,44 @@ assert_file_contains() {
 	fi
 }
 
+# Exercise the inclusive size limit both with and without a HEAD commit.
+check_size_boundary() {
+	local boundary_file="boundary.bin"
+	local limit_bytes=$((5 * 2**20))
+
+	dd if=/dev/zero of="$boundary_file" bs=1M count=5 status=none
+	git add "$boundary_file"
+	run 0 env PATH="$no_lfs_bin" bash "$pre_commit"
+
+	# An unstaged byte must not change the accepted index size.
+	printf x >> "$boundary_file"
+	run 0 env PATH="$no_lfs_bin" bash "$pre_commit"
+	git add "$boundary_file"
+	local result
+	result=$(run 1 env PATH="$no_lfs_bin" bash "$pre_commit")
+	assert_contains "$result" "File $boundary_file is 5MiB ($((limit_bytes + 1)) bytes)"
+	assert_contains "$result" "Commit too large"
+	git rm --cached --quiet "$boundary_file"
+}
+
 cd "$tmpdir"
 git init --quiet
 git config user.email test@example.com
 git config user.name "Test User"
-
-printf 'small\n' > small.txt
-git add small.txt
-run 0 bash "$pre_commit"
-git commit --quiet -m "test: add small file"
 
 no_lfs_bin="$tmpdir/no-lfs-bin"
 mkdir -p "$no_lfs_bin"
 ln -s "$(command -v bash)" "$no_lfs_bin/bash"
 ln -s "$(command -v git)" "$no_lfs_bin/git"
 ln -s "$(command -v stat)" "$no_lfs_bin/stat"
+check_size_boundary
+
+printf 'small\n' > small.txt
+git add small.txt
+run 0 bash "$pre_commit"
+git commit --quiet -m "test: add small file"
+check_size_boundary
+
 run 0 env PATH="$no_lfs_bin" bash "$pre_commit"
 
 gitleaks_bin="$tmpdir/gitleaks-bin"
