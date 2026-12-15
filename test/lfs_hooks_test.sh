@@ -35,21 +35,23 @@ run_without_git_lfs() {
 
 run_with_git_lfs() {
 	local hook="$1"
+	local expected_status="${2:-0}"
 	local status
 
 	: >"$tmpdir/lfs.log"
 	set +e
-	PATH="$lfsbin" sh "$repo_root/$hook" alpha beta >/dev/null 2>&1
+	PATH="$lfsbin" sh "$repo_root/$hook" "alpha beta" "" 'literal*argument' >/dev/null 2>&1
 	status=$?
 	set -e
 
-	if [ "$status" -ne 0 ]; then
-		echo "expected $hook to exit 0 with git-lfs present, got $status" >&2
+	if [ "$status" -ne "$expected_status" ]; then
+		echo "expected $hook to exit $expected_status with git-lfs present, got $status" >&2
 		exit 1
 	fi
 	local logged
 	logged="$(cat "$tmpdir/lfs.log")"
-	local expected="$hook alpha beta"
+	local expected
+	expected=$(printf '<%s>\n' "$hook" "alpha beta" "" 'literal*argument')
 	if [ "$logged" != "$expected" ]; then
 		echo "expected $hook to delegate '$expected', got '$logged'" >&2
 		exit 1
@@ -82,16 +84,43 @@ fi
 cat >"$lfsbin/git-lfs" <<EOF
 #!/bin/sh
 if [ "\$1" = track ]; then
-	echo '*.bin filter=lfs'
+	if [ "\${LFS_TRACKED:-1}" = 1 ]; then
+		echo '*.bin filter=lfs'
+	fi
 	exit 0
 fi
-printf '%s' "\$*" >"$tmpdir/lfs.log"
+printf '<%s>\n' "\$@" >"$tmpdir/lfs.log"
+exit "\${LFS_EXIT:-0}"
 EOF
 chmod +x "$lfsbin/git-lfs"
 
+export LFS_EXIT=0
 run_with_git_lfs post-checkout
 run_with_git_lfs post-commit
 run_with_git_lfs post-merge
 run_with_git_lfs pre-push
+
+# The LFS command's failure must reach Git for every delegated hook.
+export LFS_EXIT=42
+run_with_git_lfs post-checkout 42
+run_with_git_lfs post-commit 42
+run_with_git_lfs post-merge 42
+run_with_git_lfs pre-push 42
+
+# No tracked patterns means pre-push must not delegate, even with LFS installed.
+run_with_git_lfs_without_patterns() {
+	local status
+	: >"$tmpdir/lfs.log"
+	set +e
+	LFS_TRACKED=0 PATH="$lfsbin" sh "$repo_root/pre-push" >/dev/null 2>&1
+	status=$?
+	set -e
+	if [ "$status" -ne 0 ]; then
+		echo "expected pre-push to skip LFS without tracked patterns, got $status" >&2
+		exit 1
+	fi
+	assert_empty "$(cat "$tmpdir/lfs.log")" "untracked pre-push delegation"
+}
+run_with_git_lfs_without_patterns
 
 echo "lfs hook regression tests passed"
